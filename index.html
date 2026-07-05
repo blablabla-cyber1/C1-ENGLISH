@@ -160,7 +160,15 @@ nav.tabs button.active{color:#04050a;background:linear-gradient(120deg, var(--bl
   background:rgba(255,255,255,0.04);border-radius:12px;border:1px solid var(--panel-border);flex:none;}
 .task-titles{flex:1;min-width:0;}
 .task-titles .t-title{font-family:var(--font-display);font-weight:600;font-size:1.02rem;}
-.task-titles .t-goal{font-size:0.75rem;color:var(--text-faint);font-family:var(--font-mono);}
+.t-goal-edit{display:flex;align-items:center;gap:5px;font-size:0.75rem;color:var(--text-faint);font-family:var(--font-mono);margin-top:2px;}
+.t-goal-edit input{
+  width:38px;background:rgba(255,255,255,0.05);border:1px solid var(--panel-border);border-radius:6px;
+  color:var(--blue);font-family:var(--font-mono);font-size:0.78rem;text-align:center;padding:2px 3px;
+  -moz-appearance:textfield;
+}
+.t-goal-edit input::-webkit-outer-spin-button,.t-goal-edit input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0;}
+.t-goal-edit input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 8px var(--blue-glow);}
+.t-goal-edit input:disabled{opacity:0.5;color:var(--text-faint);}
 .task-check{width:26px;height:26px;border-radius:50%;border:2px solid var(--panel-border);display:flex;align-items:center;justify-content:center;font-size:0.8rem;flex:none;transition:all .3s;}
 .task-card.completed .task-check{background:var(--red);border-color:var(--red);box-shadow:0 0 14px var(--red-glow);}
 
@@ -278,6 +286,7 @@ footer.foot{text-align:center;color:var(--text-faint);font-size:0.72rem;margin-t
       <button data-view="history">History</button>
     </nav>
     <button id="sound-toggle" class="sound-btn" title="Toggle web sound effects" aria-label="Toggle sound effects">🔊</button>
+    <button id="music-toggle" class="sound-btn" title="Toggle ambient background music" aria-label="Toggle ambient music">🎵</button>
   </header>
 
   <!-- DASHBOARD -->
@@ -418,7 +427,8 @@ function defaultState(){
     currentDay: todayStr(),
     today: {},          // taskId -> {status, elapsed, goalReached}
     sessions: [],        // {id, taskId, date, goal, actual, bonus, notes, completedAt}
-    streak: { current:0, longest:0, lastDate:null }
+    streak: { current:0, longest:0, lastDate:null },
+    customGoals: {}      // taskId -> seconds, user-adjusted goal time
   };
 }
 let state = load();
@@ -430,10 +440,25 @@ function load(){
     if(!parsed.today) parsed.today = {};
     if(!parsed.sessions) parsed.sessions = [];
     if(!parsed.streak) parsed.streak = {current:0,longest:0,lastDate:null};
+    if(!parsed.customGoals) parsed.customGoals = {};
     return parsed;
   }catch(e){ return defaultState(); }
 }
 function save(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+function getGoal(taskId){
+  if(state.customGoals && state.customGoals[taskId]) return state.customGoals[taskId];
+  return TASK_MAP[taskId].goal;
+}
+function setGoal(taskId, minutes){
+  minutes = Math.max(1, Math.min(180, Math.round(minutes)));
+  state.customGoals[taskId] = minutes*60;
+  const ts = getTaskState(taskId);
+  if(ts.status === 'idle'){ ts.goal = minutes*60; }
+  save();
+  renderAllTaskCards();
+  return minutes;
+}
 
 function ensureToday(){
   const t = todayStr();
@@ -445,8 +470,7 @@ function ensureToday(){
 }
 function getTaskState(taskId){
   if(!state.today[taskId]){
-    const def = TASK_MAP[taskId];
-    state.today[taskId] = {status:'idle', elapsed:0, goal:def.goal, goalReached:false, tickStart:null};
+    state.today[taskId] = {status:'idle', elapsed:0, goal:getGoal(taskId), goalReached:false, tickStart:null};
   }
   return state.today[taskId];
 }
@@ -517,11 +541,12 @@ function finishTask(taskId){
   const ts = getTaskState(taskId);
   accumulate(taskId);
   const def = TASK_MAP[taskId];
+  const goalSeconds = ts.goal || def.goal;
   const actual = ts.elapsed;
-  const bonus = Math.max(0, actual - def.goal);
+  const bonus = Math.max(0, actual - goalSeconds);
   const session = {
     id: 'sess_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),
-    taskId, date: state.currentDay, goal: def.goal, actual, bonus,
+    taskId, date: state.currentDay, goal: goalSeconds, actual, bonus,
     notes:'', completedAt: new Date().toISOString()
   };
   state.sessions.push(session);
@@ -535,6 +560,13 @@ function finishTask(taskId){
   save();
   renderAll();
   return session.id;
+}
+/* mark a task done without ever starting its timer — records the goal time you set as the time spent */
+function markDoneWithoutTimer(taskId){
+  const ts = getTaskState(taskId);
+  if(ts.status !== 'idle') return null;
+  ts.elapsed = ts.goal || getGoal(taskId);
+  return finishTask(taskId);
 }
 
 function checkStreakAndBonus(){
@@ -567,14 +599,14 @@ setInterval(()=>{
     anyRunning = true;
     const delta = (Date.now()-ts.tickStart)/1000;
     const liveElapsed = ts.elapsed + delta;
-    const def = TASK_MAP[taskId];
-    if(!ts.goalReached && liveElapsed >= def.goal){
+    const goalSeconds = ts.goal || TASK_MAP[taskId].goal;
+    if(!ts.goalReached && liveElapsed >= goalSeconds){
       ts.goalReached = true;
       accumulate(taskId);
       save();
     }
     if(ts.goalReached){
-      const bonusSoFar = liveElapsed - def.goal;
+      const bonusSoFar = liveElapsed - goalSeconds;
       if(bonusSoFar > 0 && Math.floor(bonusSoFar) % 60 === 0 && Math.floor(bonusSoFar) !== (ts._lastMomentumMark||-1)){
         ts._lastMomentumMark = Math.floor(bonusSoFar);
         pushToast(MOMENTUM_MESSAGES[Math.floor(Math.random()*MOMENTUM_MESSAGES.length)]);
@@ -595,7 +627,6 @@ setInterval(()=>{
 let audioCtx = null;
 let soundOn = localStorage.getItem('nightweb_sound') !== 'off';
 function ensureAudio(){
-  if(!soundOn) return null;
   if(!audioCtx){
     try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return null; }
   }
@@ -611,6 +642,7 @@ function noiseBuffer(ctx, seconds, decay){
 }
 /* the web-shooter "thwip": a fast pitch-drop sweep + a sticky noise snap right after */
 function playThwip(){
+  if(!soundOn) return;
   const ctx = ensureAudio(); if(!ctx) return;
   const now = ctx.currentTime;
   const osc = ctx.createOscillator();
@@ -634,6 +666,7 @@ function playThwip(){
 }
 /* soft pluck for buttons/tabs — like flicking a taut web strand */
 function playPluck(){
+  if(!soundOn) return;
   const ctx = ensureAudio(); if(!ctx) return;
   const now = ctx.currentTime;
   const osc = ctx.createOscillator(); osc.type='triangle';
@@ -648,6 +681,7 @@ function playPluck(){
 }
 /* triumphant chord + whoosh for finishing a task */
 function playComplete(){
+  if(!soundOn) return;
   const ctx = ensureAudio(); if(!ctx) return;
   const now = ctx.currentTime;
   [523.25, 659.25, 784.0, 1046.5].forEach((f,i)=>{
@@ -668,6 +702,7 @@ function playComplete(){
 }
 /* low web-spin drone for the hidden bonus card reveal */
 function playWebSpin(){
+  if(!soundOn) return;
   const ctx = ensureAudio(); if(!ctx) return;
   const now = ctx.currentTime;
   const osc = ctx.createOscillator(); osc.type='sawtooth';
@@ -684,6 +719,7 @@ function playWebSpin(){
 }
 /* quick descending twang for streak-night toast */
 function playStreakTwang(){
+  if(!soundOn) return;
   const ctx = ensureAudio(); if(!ctx) return;
   const now = ctx.currentTime;
   [880,660].forEach((f,i)=>{
@@ -701,9 +737,9 @@ function playStreakTwang(){
 function spawnWebBurst(x,y){
   const wrap = document.createElement('div');
   wrap.className = 'web-burst';
-  const size = 220;
+  const size = 110;
   const rot = Math.random()*40-20;
-  const n = 9;
+  const n = 8;
   let lines='', dots='';
   for(let i=0;i<n;i++){
     const angle = (i*(360/n)) + rot;
@@ -711,9 +747,8 @@ function spawnWebBurst(x,y){
     const len = (size/2) * (0.6 + Math.random()*0.4);
     const x2 = size/2 + len*Math.cos(rad);
     const y2 = size/2 + len*Math.sin(rad);
-    const color = i%2===0 ? 'var(--blue)' : 'var(--red)';
-    lines += `<line x1="${size/2}" y1="${size/2}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="1.6" stroke-linecap="round" style="filter:drop-shadow(0 0 4px ${color})"/>`;
-    dots += `<circle cx="${x2}" cy="${y2}" r="2.2" fill="${color}"/>`;
+    lines += `<line x1="${size/2}" y1="${size/2}" x2="${x2}" y2="${y2}" stroke="#ffffff" stroke-width="1" stroke-linecap="round" style="filter:drop-shadow(0 0 2px rgba(255,255,255,0.8))"/>`;
+    dots += `<circle cx="${x2}" cy="${y2}" r="1.1" fill="#ffffff"/>`;
   }
   let cross = '';
   for(let i=0;i<n;i++){
@@ -722,14 +757,120 @@ function spawnWebBurst(x,y){
     const innerLen = size/2*0.32;
     const x1 = size/2 + innerLen*Math.cos(r1), y1 = size/2 + innerLen*Math.sin(r1);
     const x2b = size/2 + innerLen*Math.cos(r2), y2b = size/2 + innerLen*Math.sin(r2);
-    cross += `<line x1="${x1}" y1="${y1}" x2="${x2b}" y2="${y2b}" stroke="rgba(255,255,255,0.35)" stroke-width="1"/>`;
+    const midLen = size/2*0.66;
+    const xm1 = size/2 + midLen*Math.cos(r1), ym1 = size/2 + midLen*Math.sin(r1);
+    const xm2 = size/2 + midLen*Math.cos(r2), ym2 = size/2 + midLen*Math.sin(r2);
+    cross += `<line x1="${x1}" y1="${y1}" x2="${x2b}" y2="${y2b}" stroke="rgba(255,255,255,0.55)" stroke-width="0.7"/>`;
+    cross += `<line x1="${xm1}" y1="${ym1}" x2="${xm2}" y2="${ym2}" stroke="rgba(255,255,255,0.4)" stroke-width="0.7"/>`;
   }
   wrap.innerHTML = `<svg width="${size}" height="${size}" style="left:${x}px;top:${y}px;" viewBox="0 0 ${size} ${size}">
      ${cross}${lines}${dots}
-     <circle cx="${size/2}" cy="${size/2}" r="5" fill="#fff" style="filter:drop-shadow(0 0 10px #fff)"/>
+     <circle cx="${size/2}" cy="${size/2}" r="2.6" fill="#ffffff" style="filter:drop-shadow(0 0 6px #fff)"/>
   </svg>`;
   document.body.appendChild(wrap);
   setTimeout(()=>wrap.remove(), 680);
+}
+
+/* ============ AMBIENT BACKGROUND MUSIC (generative — no audio files) ============ */
+let musicOn = localStorage.getItem('nightweb_music') !== 'off';
+let musicStarted = false;
+let musicNodes = null;
+let musicTimers = [];
+
+function startMusic(){
+  if(!musicOn) return;
+  if(musicStarted) return;
+  const ctx = ensureAudio(); if(!ctx) return;
+  musicStarted = true;
+
+  const master = ctx.createGain();
+  master.gain.value = 0.0001;
+  master.connect(ctx.destination);
+  master.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime+3.5);
+
+  /* slow dark pad — a low drone that breathes, like rooftops at night */
+  const padFilter = ctx.createBiquadFilter();
+  padFilter.type = 'lowpass';
+  padFilter.frequency.value = 380;
+  const filterLFO = ctx.createOscillator(); filterLFO.frequency.value = 0.028;
+  const filterLFOGain = ctx.createGain(); filterLFOGain.gain.value = 140;
+  filterLFO.connect(filterLFOGain); filterLFOGain.connect(padFilter.frequency);
+  filterLFO.start();
+
+  const padGain = ctx.createGain(); padGain.gain.value = 0.5;
+  padFilter.connect(padGain); padGain.connect(master);
+
+  const padFreqs = [55, 110, 164.81]; // A1, A2, E3 — open, minor-leaning
+  const padOscs = padFreqs.map((f,i)=>{
+    const osc = ctx.createOscillator();
+    osc.type = i===0 ? 'sine' : 'sawtooth';
+    osc.frequency.value = f;
+    const detuneLFO = ctx.createOscillator(); detuneLFO.frequency.value = 0.05 + i*0.017;
+    const detuneGain = ctx.createGain(); detuneGain.gain.value = 4;
+    detuneLFO.connect(detuneGain); detuneGain.connect(osc.detune);
+    detuneLFO.start();
+    osc.connect(padFilter);
+    osc.start();
+    return osc;
+  });
+
+  /* slow pulsing heartbeat bass, like a city humming below */
+  const pulseOsc = ctx.createOscillator(); pulseOsc.type = 'sine'; pulseOsc.frequency.value = 55;
+  const pulseGain = ctx.createGain(); pulseGain.gain.value = 0.0001;
+  pulseOsc.connect(pulseGain); pulseGain.connect(master);
+  pulseOsc.start();
+  function pulseLoop(){
+    if(!musicStarted) return;
+    const now = ctx.currentTime;
+    pulseGain.gain.cancelScheduledValues(now);
+    pulseGain.gain.setValueAtTime(0.0001, now);
+    pulseGain.gain.exponentialRampToValueAtTime(0.16, now+0.06);
+    pulseGain.gain.exponentialRampToValueAtTime(0.0001, now+0.95);
+    musicTimers.push(setTimeout(pulseLoop, 2300));
+  }
+  pulseLoop();
+
+  /* sparse minor-toned plucks drifting in, like a web strand catching moonlight */
+  const notes = [164.81, 196.0, 220.0, 246.94, 293.66, 329.63];
+  function arpLoop(){
+    if(!musicStarted) return;
+    const now = ctx.currentTime;
+    const f = notes[Math.floor(Math.random()*notes.length)];
+    const osc = ctx.createOscillator(); osc.type = 'triangle'; osc.frequency.value = f;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.045, now+0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, now+1.6);
+    osc.connect(g); g.connect(master);
+    osc.start(now); osc.stop(now+1.7);
+    musicTimers.push(setTimeout(arpLoop, 2600+Math.random()*3400));
+  }
+  musicTimers.push(setTimeout(arpLoop, 3500));
+
+  musicNodes = { master, padOscs, padFilter, filterLFO, pulseOsc };
+}
+
+function stopMusic(){
+  if(!musicStarted) return;
+  musicTimers.forEach(t=>clearTimeout(t));
+  musicTimers = [];
+  musicStarted = false;
+  if(musicNodes && audioCtx){
+    const now = audioCtx.currentTime;
+    const m = musicNodes.master;
+    m.gain.cancelScheduledValues(now);
+    m.gain.setValueAtTime(m.gain.value, now);
+    m.gain.exponentialRampToValueAtTime(0.0001, now+1.1);
+    const nodesToStop = musicNodes;
+    setTimeout(()=>{
+      try{
+        nodesToStop.padOscs.forEach(o=>o.stop());
+        nodesToStop.pulseOsc.stop();
+        nodesToStop.filterLFO.stop();
+      }catch(e){}
+    }, 1200);
+  }
+  musicNodes = null;
 }
 
 /* ============ TOASTS ============ */
@@ -756,19 +897,24 @@ document.querySelectorAll('nav.tabs button').forEach(btn=>{
 
 /* ============ RENDER: TASK CARDS ============ */
 function taskCardHTML(def, isBonus){
+  const goalMin = Math.round(getGoal(def.id)/60);
   return `
   <div class="card task-card" data-task-card="${def.id}">
     <div class="task-head">
       <div class="task-icon">${def.icon}</div>
       <div class="task-titles">
         <div class="t-title">${def.title}</div>
-        <div class="t-goal">Goal · ${Math.round(def.goal/60)} min</div>
+        <div class="t-goal-edit">
+          <span>Goal ·</span>
+          <input type="number" min="1" max="180" step="1" value="${goalMin}" data-el="goal-input" title="Set your target time for this task">
+          <span>min</span>
+        </div>
       </div>
       <div class="task-check">✓</div>
     </div>
     <div class="timer-display" data-el="clock">00:00</div>
     <div class="timer-sub">
-      <span>Goal <b data-el="goal">${fmtClock(def.goal)}</b></span>
+      <span>Goal <b data-el="goal">${fmtClock(getGoal(def.id))}</b></span>
       <span>Bonus <b data-el="bonus">00:00</b></span>
     </div>
     <div class="progress-track"><div class="progress-fill" data-el="fill"></div></div>
@@ -813,6 +959,16 @@ function bindCard(card){
       if(nt){ nt.style.display='block'; }
       if(nb){ nb.dataset.sessionId = id; }
     }
+    if(action==='markdone'){
+      const id = markDoneWithoutTimer(taskId);
+      if(id){
+        const nt = card.querySelector('[data-el="notes-toggle"]');
+        const nb = card.querySelector('[data-el="notes-box"]');
+        if(nt){ nt.style.display='block'; }
+        if(nb){ nb.dataset.sessionId = id; }
+        pushToast('✓ Marked done — logged as '+fmtClock(getTaskState(taskId).goal||getGoal(taskId))+'.');
+      }
+    }
     if(action==='keepgoing'){
       const banner = card.querySelector('[data-el="banner"]');
       banner.style.display='none';
@@ -832,23 +988,42 @@ function bindCard(card){
       box.classList.toggle('open');
     });
   }
+  const goalInput = card.querySelector('[data-el="goal-input"]');
+  if(goalInput){
+    goalInput.addEventListener('click', (e)=> e.stopPropagation());
+    goalInput.addEventListener('change', ()=>{
+      const ts = getTaskState(taskId);
+      if(ts.status !== 'idle'){ goalInput.value = Math.round((ts.goal||getGoal(taskId))/60); return; }
+      const mins = setGoal(taskId, parseInt(goalInput.value,10) || 1);
+      goalInput.value = mins;
+      playPluck();
+    });
+  }
 }
 
 function renderTaskCardState(card, taskId){
   const def = TASK_MAP[taskId];
   const ts = getTaskState(taskId);
+  const goalSeconds = ts.goal || getGoal(taskId);
   let liveElapsed = ts.elapsed;
   if(ts.status==='running' && ts.tickStart){ liveElapsed += (Date.now()-ts.tickStart)/1000; }
-  const bonus = Math.max(0, liveElapsed - def.goal);
+  const bonus = Math.max(0, liveElapsed - goalSeconds);
 
   card.classList.toggle('running', ts.status==='running');
   card.classList.toggle('completed', ts.status==='completed');
   card.querySelector('[data-el="clock"]').textContent = fmtClock(liveElapsed);
   card.querySelector('[data-el="bonus"]').textContent = fmtClock(bonus);
+  card.querySelector('[data-el="goal"]').textContent = fmtClock(goalSeconds);
   const fillEl = card.querySelector('[data-el="fill"]');
-  const pct = Math.min(100, (liveElapsed/def.goal)*100);
+  const pct = Math.min(100, (liveElapsed/goalSeconds)*100);
   fillEl.style.width = pct+'%';
-  fillEl.classList.toggle('over', liveElapsed > def.goal);
+  fillEl.classList.toggle('over', liveElapsed > goalSeconds);
+
+  const goalInput = card.querySelector('[data-el="goal-input"]');
+  if(goalInput && document.activeElement !== goalInput){
+    goalInput.value = Math.round(goalSeconds/60);
+    goalInput.disabled = (ts.status !== 'idle');
+  }
 
   const banner = card.querySelector('[data-el="banner"]');
   if(ts.status==='running' && ts.goalReached){ banner.style.display='flex'; } else if(ts.status!=='completed'){ banner.style.display='none'; }
@@ -859,7 +1034,8 @@ function renderTaskCardState(card, taskId){
   if(ts.status==='completed'){
     html = `<button class="btn ghost" data-action="reset">↺ Reset &amp; Redo</button>`;
   } else if(ts.status==='idle'){
-    html = `<button class="btn primary" data-action="start">${taskId===BONUS_TASK.id?'▶ Start Lesson':'▶ Start'}</button>`;
+    html = `<button class="btn primary" data-action="start">${taskId===BONUS_TASK.id?'▶ Start Lesson':'▶ Start'}</button>
+            <button class="btn ghost" data-action="markdone" title="Already did this offline? Log it without the timer.">✓ Mark Done</button>`;
   } else if(ts.status==='running'){
     html = `<button class="btn" data-action="pause">⏸ Pause</button>
             <button class="btn" data-action="stop">⏹ Stop</button>
@@ -1180,6 +1356,7 @@ setInterval(()=>{
 document.addEventListener('click', (e)=>{
   spawnWebBurst(e.clientX, e.clientY);
   playThwip();
+  if(musicOn && !musicStarted) startMusic();
 });
 
 /* ============ SOUND TOGGLE ============ */
@@ -1195,6 +1372,21 @@ soundBtn.addEventListener('click', (e)=>{
   localStorage.setItem('nightweb_sound', soundOn ? 'on':'off');
   refreshSoundBtn();
   if(soundOn) playPluck();
+});
+
+/* ============ MUSIC TOGGLE ============ */
+const musicBtn = document.getElementById('music-toggle');
+function refreshMusicBtn(){
+  musicBtn.textContent = musicOn ? '🎵' : '🔈';
+  musicBtn.classList.toggle('muted', !musicOn);
+}
+refreshMusicBtn();
+musicBtn.addEventListener('click', (e)=>{
+  e.stopPropagation();
+  musicOn = !musicOn;
+  localStorage.setItem('nightweb_music', musicOn ? 'on':'off');
+  refreshMusicBtn();
+  if(musicOn){ startMusic(); } else { stopMusic(); }
 });
 
 /* ============ INIT ============ */
